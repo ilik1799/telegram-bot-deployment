@@ -1,0 +1,8 @@
+local   all           postgres   peer
+local   all           all        peer
+host    all           all        127.0.0.1/32     scram-sha-256
+host    all           all        ::1/128          scram-sha-256
+{% if inventory_hostname in groups['db_primary'] %}
+host    replication   repl_user  {{ hostvars[groups['db_replica'][0]].ansible_host }}/32  scram-sha-256
+host    bot_db        botmon     {{ hostvars[groups['bot'][0]].ansible_host }}/32  scram-sha-256
+{% endif %}

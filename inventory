@@ -1,0 +1,12 @@
+[db_primary]
+github-db-primary ansible_host=192.168.203.141
+
+[db_replica]
+github-db-replica ansible_host=192.168.203.143
+
+[bot]
+ansible-target ansible_host=192.168.203.139 ansible_user=ansible
+
+[all:vars]
+ansible_user=kudriashovid
+ansible_python_interpreter=/usr/bin/python3

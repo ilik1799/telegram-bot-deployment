@@ -1,0 +1,146 @@
+---
+- name: Install PostgreSQL on both database hosts
+  hosts: db_primary:db_replica
+  become: true
+  gather_facts: false
+  vars:
+    replica_data: /var/lib/postgresql/17/pr7-standby
+  pre_tasks:
+    - name: Validate database credentials before deployment
+      ansible.builtin.assert:
+        that:
+          - db_app_password | default('') is match('^[a-fA-F0-9]{32,}$')
+          - db_repl_password | default('') is match('^[a-fA-F0-9]{32,}$')
+        fail_msg: Supply separate hexadecimal app and replication passwords of at least 32 characters.
+      no_log: true
+  tasks:
+    - name: Install PostgreSQL 17 and ACL support
+      ansible.builtin.apt:
+        name:
+          - postgresql-17
+          - acl
+        state: present
+        update_cache: true
+        cache_valid_time: 3600
+
+    - name: Apply PostgreSQL connection rules
+      ansible.builtin.template:
+        src: pg_hba.conf.j2
+        dest: /etc/postgresql/17/main/pg_hba.conf
+        owner: postgres
+        group: postgres
+        mode: '0640'
+      register: postgres_hba
+
+    - name: Apply PostgreSQL configuration
+      ansible.builtin.template:
+        src: config-postgresql.j2
+        dest: /etc/postgresql/17/main/conf.d/pr7.conf
+        owner: postgres
+        group: postgres
+        mode: '0640'
+      register: postgres_config
+
+    - name: Restart the primary when configuration changes
+      ansible.builtin.systemd_service:
+        name: postgresql@17-main
+        state: "{{ 'restarted' if postgres_hba.changed or postgres_config.changed else 'started' }}"
+      when: inventory_hostname in groups['db_primary']
+
+- name: Create the application database and roles
+  hosts: db_primary
+  become: true
+  become_user: postgres
+  gather_facts: false
+  tasks:
+    - name: Create required roles and database when absent
+      ansible.builtin.command:
+        argv: [psql, -X, -v, ON_ERROR_STOP=1, -d, postgres]
+        stdin: |
+          \getenv bot_password DB_APP_PASSWORD
+          \getenv replication_password DB_REPL_PASSWORD
+          SELECT format('CREATE ROLE botmon LOGIN PASSWORD %L', :'bot_password')
+          WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'botmon') \gexec
+          SELECT format('CREATE ROLE repl_user LOGIN REPLICATION PASSWORD %L', :'replication_password')
+          WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'repl_user') \gexec
+          SELECT 'CREATE DATABASE bot_db'
+          WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = 'bot_db') \gexec
+      environment:
+        DB_APP_PASSWORD: "{{ db_app_password }}"
+        DB_REPL_PASSWORD: "{{ db_repl_password }}"
+      register: postgres_bootstrap
+      changed_when: postgres_bootstrap.stdout is search('CREATE (ROLE|DATABASE)')
+      no_log: true
+
+    - name: Apply the application schema and sample data
+      ansible.builtin.command:
+        argv: [psql, -X, -v, ON_ERROR_STOP=1, -d, bot_db]
+        stdin: "{{ lookup('ansible.builtin.file', 'files/init.sql') }}"
+      register: postgres_schema
+      changed_when: postgres_schema.stdout is search('INSERT 0 1')
+
+- name: Initialize and start the PostgreSQL standby
+  hosts: db_replica
+  become: true
+  gather_facts: false
+  vars:
+    replica_data: /var/lib/postgresql/17/pr7-standby
+    primary_address: "{{ hostvars[groups['db_primary'][0]].ansible_host }}"
+  tasks:
+    - name: Store the replication password for PostgreSQL
+      ansible.builtin.template:
+        src: pgpass.j2
+        dest: /var/lib/postgresql/.pgpass-pr7
+        owner: postgres
+        group: postgres
+        mode: '0600'
+      no_log: true
+
+    - name: Check whether the replica was initialized
+      ansible.builtin.stat:
+        path: "{{ replica_data }}/standby.signal"
+      register: replica_initialized
+
+    - name: Initialize the standby from the primary
+      when: not replica_initialized.stat.exists
+      block:
+        - name: Stop the default PostgreSQL instance before taking a base backup
+          ansible.builtin.systemd_service:
+            name: postgresql@17-main
+            state: stopped
+
+        - name: Create a staging directory for the base backup
+          ansible.builtin.tempfile:
+            state: directory
+            path: /var/lib/postgresql/17
+            prefix: .pr7-basebackup-
+          become_user: postgres
+          register: replica_stage
+
+        - name: Download and install the base backup
+          block:
+            - name: Stream a base backup and create standby configuration
+              ansible.builtin.command:
+                argv:
+                  - pg_basebackup
+                  - "--dbname=host={{ primary_address }} port=5432 user=repl_user passfile=/var/lib/postgresql/.pgpass-pr7 application_name=github-db-replica"
+                  - "--pgdata={{ replica_stage.path }}"
+                  - --wal-method=stream
+                  - --write-recovery-conf
+                  - --no-password
+              become_user: postgres
+
+            - name: Move the successful backup into place
+              ansible.builtin.command:
+                argv: [mv, -T, --no-clobber, "{{ replica_stage.path }}", "{{ replica_data }}"]
+                creates: "{{ replica_data }}/standby.signal"
+          always:
+            - name: Remove the staging directory
+              ansible.builtin.file:
+                path: "{{ replica_stage.path }}"
+                state: absent
+
+    - name: Start the standby and apply any configuration changes
+      ansible.builtin.systemd_service:
+        name: postgresql@17-main
+        state: "{{ 'restarted' if postgres_hba.changed or postgres_config.changed else 'started' }}"

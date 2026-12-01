@@ -1,0 +1,1 @@
+{{ hostvars[groups['db_primary'][0]].ansible_host }}:5432:replication:repl_user:{{ db_repl_password }}

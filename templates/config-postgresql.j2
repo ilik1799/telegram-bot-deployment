@@ -1,0 +1,7 @@
+listen_addresses = 'localhost,{{ ansible_host }}'
+wal_level = replica
+wal_keep_size = '128MB'
+log_replication_commands = on
+{% if inventory_hostname in groups['db_replica'] %}
+data_directory = '{{ replica_data }}'
+{% endif %}
