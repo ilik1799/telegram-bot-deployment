@@ -1,0 +1,19 @@
+module(load="imtcp")
+
+template(name="PR7ReplicationPlain" type="string" string="%msg%\n")
+
+ruleset(name="pr7ReplicationReceiver") {
+    if ($fromhost-ip == "{{ hostvars[groups['db_primary'][0]].ansible_host }}" and $msg contains_i "replication") then {
+        action(type="omfile"
+               file="/var/log/pr7-postgres/postgresql.log"
+               template="PR7ReplicationPlain"
+               fileOwner="root"
+               fileGroup="pr7-log-reader"
+               fileCreateMode="0640")
+    }
+}
+
+input(type="imtcp"
+      address="{{ ansible_host }}"
+      port="15140"
+      ruleset="pr7ReplicationReceiver")

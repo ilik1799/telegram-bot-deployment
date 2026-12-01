@@ -1,0 +1,18 @@
+module(load="imfile")
+
+ruleset(name="pr7ReplicationForwarder") {
+    if ($msg contains_i "replication") then {
+        action(type="omfwd"
+               target="{{ hostvars[groups['bot'][0]].ansible_host }}"
+               port="15140"
+               protocol="tcp"
+               queue.type="LinkedList"
+               action.resumeRetryCount="-1")
+    }
+}
+
+input(type="imfile"
+      file="/var/log/postgresql/postgresql-17-main.log"
+      tag="pr7-postgres:"
+      persistStateInterval="20"
+      ruleset="pr7ReplicationForwarder")

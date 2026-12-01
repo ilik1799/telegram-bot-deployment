@@ -145,6 +145,81 @@
         name: postgresql@17-main
         state: "{{ 'restarted' if postgres_hba.changed or postgres_config.changed else 'started' }}"
 
+- name: Receive PostgreSQL replication logs on the bot host
+  hosts: bot
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Install rsyslog
+      ansible.builtin.apt:
+        name: rsyslog
+        state: present
+        update_cache: true
+        cache_valid_time: 3600
+
+    - name: Create the restricted log reader group
+      ansible.builtin.group:
+        name: pr7-log-reader
+        system: true
+
+    - name: Create a directory for the replication log
+      ansible.builtin.file:
+        path: /var/log/pr7-postgres
+        state: directory
+        owner: root
+        group: pr7-log-reader
+        mode: '0750'
+
+    - name: Configure the restricted replication log receiver
+      ansible.builtin.template:
+        src: rsyslog-pr7-receiver.conf.j2
+        dest: /etc/rsyslog.d/31-pr7-replication.conf
+        owner: root
+        group: root
+        mode: '0644'
+      register: pr7_log_receiver
+
+    - name: Validate the receiver configuration
+      ansible.builtin.command: rsyslogd -N1
+      changed_when: false
+
+    - name: Activate the log receiver
+      ansible.builtin.systemd_service:
+        name: rsyslog
+        enabled: true
+        state: "{{ 'restarted' if pr7_log_receiver.changed else 'started' }}"
+
+- name: Forward PostgreSQL replication logs from the primary
+  hosts: db_primary
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Install rsyslog
+      ansible.builtin.apt:
+        name: rsyslog
+        state: present
+        update_cache: true
+        cache_valid_time: 3600
+
+    - name: Configure forwarding for replication messages only
+      ansible.builtin.template:
+        src: rsyslog-pr7-forwarder.conf.j2
+        dest: /etc/rsyslog.d/31-pr7-replication.conf
+        owner: root
+        group: root
+        mode: '0644'
+      register: pr7_log_forwarder
+
+    - name: Validate the forwarder configuration
+      ansible.builtin.command: rsyslogd -N1
+      changed_when: false
+
+    - name: Activate replication log forwarding
+      ansible.builtin.systemd_service:
+        name: rsyslog
+        enabled: true
+        state: "{{ 'restarted' if pr7_log_forwarder.changed else 'started' }}"
+
 - name: Deploy the Telegram bot from GitHub without containers
   hosts: bot
   become: true

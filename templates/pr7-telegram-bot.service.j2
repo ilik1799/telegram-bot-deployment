@@ -7,6 +7,7 @@ After=network-online.target
 Type=simple
 User=pr7bot
 Group=pr7bot
+SupplementaryGroups=pr7-log-reader
 WorkingDirectory=/var/lib/pr7-telegram-bot
 EnvironmentFile=/etc/pr7-telegram-bot/bot.env
 Environment=PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
