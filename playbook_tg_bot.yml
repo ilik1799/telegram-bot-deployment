@@ -144,3 +144,122 @@
       ansible.builtin.systemd_service:
         name: postgresql@17-main
         state: "{{ 'restarted' if postgres_hba.changed or postgres_config.changed else 'started' }}"
+
+- name: Deploy the Telegram bot from GitHub without containers
+  hosts: bot
+  become: true
+  gather_facts: false
+  vars:
+    bot_source_repo: git@github.com:ilik1799/telegram-bot-deployment.git
+    bot_source_commit: 3cc88e5fc98371bf09d5e3fe81bfb1c4c5fe55ed
+    bot_source_checkout: "{{ playbook_dir }}/private/bot-source"
+    bot_deploy_key_path: "{{ lookup('ansible.builtin.env', 'HOME') }}/.ssh/pr7_github_deploy"
+    bot_github_known_hosts_path: "{{ lookup('ansible.builtin.env', 'HOME') }}/.ssh/pr7_github_known_hosts"
+    bot_python: /usr/bin/python3
+  tasks:
+    - name: Validate bot settings before enabling the service
+      ansible.builtin.assert:
+        that:
+          - bot_token | default('') | length > 0
+          - bot_rm_host | default('') | length > 0
+          - bot_rm_port | default(0) | int > 0
+          - bot_rm_user | default('') | length > 0
+          - bot_rm_password | default('') | length > 0
+      no_log: true
+      when: bot_service_enabled | default(true) | bool
+
+    - name: Create the private checkout directory on the controller
+      ansible.builtin.file:
+        path: "{{ playbook_dir }}/private"
+        state: directory
+        mode: '0700'
+      delegate_to: localhost
+      become: false
+
+    - name: Download the verified bot revision from GitHub
+      ansible.builtin.git:
+        repo: "{{ bot_source_repo }}"
+        dest: "{{ bot_source_checkout }}"
+        version: "{{ bot_source_commit }}"
+        key_file: "{{ bot_deploy_key_path }}"
+        ssh_opts: "-o UserKnownHostsFile={{ bot_github_known_hosts_path }} -o StrictHostKeyChecking=yes"
+      delegate_to: localhost
+      become: false
+
+    - name: Install Python and virtual environment support
+      ansible.builtin.apt:
+        name:
+          - ca-certificates
+          - python3
+          - python3-venv
+          - python3-packaging
+        state: present
+        update_cache: true
+        cache_valid_time: 3600
+
+    - name: Create a dedicated service account for the bot
+      ansible.builtin.user:
+        name: pr7bot
+        system: true
+        home: /var/lib/pr7-telegram-bot
+        shell: /usr/sbin/nologin
+        create_home: false
+
+    - name: Create the bot directories
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        state: directory
+        owner: "{{ item.owner }}"
+        group: "{{ item.group }}"
+        mode: "{{ item.mode }}"
+      loop:
+        - {path: /opt/pr7-telegram-bot, owner: root, group: root, mode: '0755'}
+        - {path: /etc/pr7-telegram-bot, owner: root, group: root, mode: '0700'}
+        - {path: /var/lib/pr7-telegram-bot, owner: pr7bot, group: pr7bot, mode: '0750'}
+
+    - name: Install the downloaded bot source and dependency list
+      ansible.builtin.copy:
+        src: "{{ bot_source_checkout }}/bot/{{ item }}"
+        dest: "/opt/pr7-telegram-bot/{{ item }}"
+        owner: root
+        group: root
+        mode: '0644'
+      loop: [bot.py, requirements.txt]
+      register: bot_code
+
+    - name: Install the pinned application dependencies
+      ansible.builtin.pip:
+        requirements: /opt/pr7-telegram-bot/requirements.txt
+        virtualenv: /opt/pr7-telegram-bot/.venv
+        virtualenv_command: "{{ bot_python }} -m venv"
+      register: bot_dependencies
+
+    - name: Install private runtime configuration
+      ansible.builtin.template:
+        src: bot.env.j2
+        dest: /etc/pr7-telegram-bot/bot.env
+        owner: root
+        group: root
+        mode: '0600'
+      register: bot_settings
+      no_log: true
+      when: bot_service_enabled | default(true) | bool
+
+    - name: Install the systemd unit
+      ansible.builtin.template:
+        src: pr7-telegram-bot.service.j2
+        dest: /etc/systemd/system/pr7-telegram-bot.service
+        owner: root
+        group: root
+        mode: '0644'
+      register: bot_unit
+
+    - name: Apply the requested service state
+      ansible.builtin.systemd_service:
+        name: pr7-telegram-bot
+        daemon_reload: "{{ bot_unit.changed }}"
+        enabled: "{{ bot_service_enabled | default(true) | bool }}"
+        state: >-
+          {{ 'stopped' if not (bot_service_enabled | default(true) | bool)
+             else ('restarted' if bot_code.changed or bot_dependencies.changed or bot_settings.changed or bot_unit.changed
+                   else 'started') }}

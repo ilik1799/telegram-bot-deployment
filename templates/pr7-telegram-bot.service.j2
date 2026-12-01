@@ -1,0 +1,24 @@
+[Unit]
+Description=PR7 Telegram bot
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=pr7bot
+Group=pr7bot
+WorkingDirectory=/var/lib/pr7-telegram-bot
+EnvironmentFile=/etc/pr7-telegram-bot/bot.env
+Environment=PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
+ExecStart=/opt/pr7-telegram-bot/.venv/bin/python /opt/pr7-telegram-bot/bot.py
+Restart=on-failure
+RestartSec=5s
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/pr7-telegram-bot
+
+[Install]
+WantedBy=multi-user.target
