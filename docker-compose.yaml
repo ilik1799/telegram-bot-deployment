@@ -1,0 +1,74 @@
+name: pr7
+services:
+  db:
+    build: ./db
+    environment:
+      POSTGRES_DB: bot_db
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
+      POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256
+      DB_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD}
+      REPL_PASSWORD: ${REPL_PASSWORD:?Set REPL_PASSWORD}
+    command:
+      - postgres
+      - -c
+      - wal_level=replica
+      - -c
+      - wal_keep_size=128MB
+      - -c
+      - log_replication_commands=on
+      - -c
+      - logging_collector=on
+      - -c
+      - log_directory=/var/log/pr7-postgres
+      - -c
+      - log_filename=postgresql.log
+      - -c
+      - log_file_mode=0640
+    volumes:
+      - primary-data:/var/lib/postgresql/data
+      - postgres-logs:/var/log/pr7-postgres
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-d", "bot_db"]
+      interval: 3s
+      timeout: 3s
+      retries: 25
+  db-replica:
+    build: ./db_repl
+    environment:
+      PGDATA: /var/lib/postgresql/data/pgdata
+      REPL_PASSWORD: ${REPL_PASSWORD:?Set REPL_PASSWORD}
+    depends_on:
+      db:
+        condition: service_healthy
+    volumes:
+      - replica-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-d", "bot_db"]
+      interval: 3s
+      timeout: 3s
+      retries: 25
+  bot:
+    build: ./bot
+    depends_on:
+      db-replica:
+        condition: service_healthy
+    environment:
+      TOKEN: ${TOKEN:-}
+      RM_HOST: ${RM_HOST:-}
+      RM_PORT: ${RM_PORT:-22}
+      RM_USER: ${RM_USER:-}
+      RM_PASSWORD: ${RM_PASSWORD:-}
+      DB_HOST: db
+      DB_PORT: "5432"
+      DB_USER: botmon
+      DB_DATABASE: bot_db
+      DB_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD}
+      HTTPS_PROXY: ${HTTPS_PROXY:-}
+      REPL_LOG_PATH: /var/log/pr7-postgres/postgresql.log
+    group_add: ["999"]
+    volumes:
+      - postgres-logs:/var/log/pr7-postgres:ro
+volumes:
+  primary-data:
+  replica-data:
+  postgres-logs:
